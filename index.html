@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>Game 3D Anak Berlari</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #87CEEB; /* Warna langit */
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            touch-action: none; /* Mencegah scroll di HP */
+        }
+        #game-container {
+            width: 100%;
+            height: 100vh;
+            position: relative;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+        }
+        #score-board {
+            padding: 20px;
+            font-size: 24px;
+            font-weight: bold;
+            color: white;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.5);
+        }
+        #game-over {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 255, 255, 0.9);
+            padding: 30px;
+            border-radius: 15px;
+            text-align: center;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            pointer-events: auto;
+        }
+        #game-over h1 { margin-top: 0; color: #ff4757; }
+        button {
+            background-color: #2ed573;
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            font-size: 18px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+        button:hover { background-color: #2bad5f; }
+        #controls-hint {
+            text-align: center;
+            padding: 20px;
+            color: white;
+            text-shadow: 1px 1px 2px rgba(0,0,0,0.8);
+        }
+    </style>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+
+<div id="game-container"></div>
+<div id="ui-layer">
+    <div id="score-board">Skor: <span id="score">0</span></div>
+    <div id="controls-hint">PC: Panah Kiri/Kanan & Spasi (Lompat) <br> HP: Sentuh Kiri/Kanan & Atas</div>
+</div>
+
+<div id="game-over">
+    <h1>Game Over!</h1>
+    <p>Skor Anda: <span id="final-score">0</span></p>
+    <button onclick="resetGame()">Main Lagi</button>
+</div>
+
+<script>
+    // --- SETUP DASAR THREE.JS ---
+    const container = document.getElementById('game-container');
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x87CEEB); // Langit biru
+    scene.fog = new THREE.Fog(0x87CEEB, 10, 50); // Efek kabut agar ujung jalan menyatu dengan langit
+
+    const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 100);
+    camera.position.set(0, 4, 7);
+    camera.lookAt(0, 1, 0);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.shadowMap.enabled = true;
+    container.appendChild(renderer.domElement);
+
+    // --- PENCAHAYAAN ---
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    scene.add(ambientLight);
+    
+    const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+    dirLight.position.set(-10, 20, 10);
+    dirLight.castShadow = true;
+    scene.add(dirLight);
+
+    // --- LINGKUNGAN ---
+    // Jalan
+    const pathGeo = new THREE.PlaneGeometry(10, 200);
+    const pathMat = new THREE.MeshLambertMaterial({ color: 0x7bed9f });
+    const path = new THREE.Mesh(pathGeo, pathMat);
+    path.rotation.x = -Math.PI / 2;
+    path.receiveShadow = true;
+    scene.add(path);
+
+    // --- KARAKTER ANAK ---
+    const player = new THREE.Group();
+    
+    // Kepala (Proporsi besar agar terlihat lucu/anak-anak)
+    const headGeo = new THREE.SphereGeometry(0.5, 16, 16);
+    const headMat = new THREE.MeshLambertMaterial({ color: 0xffdfc4 });
+    const head = new THREE.Mesh(headGeo, headMat);
+    head.position.y = 1.3;
+    head.castShadow = true;
+    player.add(head);
+
+    // Badan (Baju biru)
+    const bodyGeo = new THREE.CylinderGeometry(0.3, 0.4, 0.8, 16);
+    const bodyMat = new THREE.MeshLambertMaterial({ color: 0x1e90ff });
+    const body = new THREE.Mesh(bodyGeo, bodyMat);
+    body.position.y = 0.6;
+    body.castShadow = true;
+    player.add(body);
+
+    scene.add(player);
+
+    // --- VARIABEL GAME ---
+    let obstacles = [];
+    let score = 0;
+    let gameSpeed = 0.2;
+    let isGameOver = false;
+    
+    // Fisika karakter
+    let playerVelocityY = 0;
+    const gravity = -0.015;
+    let isJumping = false;
+    
+    // Posisi jalur (-2 = Kiri, 0 = Tengah, 2 = Kanan)
+    let currentLane = 0;
+    let targetX = 0;
+
+    // --- KONTROL ---
+    function moveLeft() { if (currentLane > -1 && !isGameOver) currentLane--; targetX = currentLane * 2; }
+    function moveRight() { if (currentLane < 1 && !isGameOver) currentLane++; targetX = currentLane * 2; }
+    function jump() {
+        if (!isJumping && !isGameOver) {
+            playerVelocityY = 0.3;
+            isJumping = true;
+        }
+    }
+
+    // Keyboard (PC)
+    window.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft' || e.key === 'a') moveLeft();
+        if (e.key === 'ArrowRight' || e.key === 'd') moveRight();
+        if (e.key === ' ' || e.key === 'ArrowUp' || e.key === 'w') jump();
+    });
+
+    // Layar Sentuh (HP)
+    window.addEventListener('touchstart', (e) => {
+        const x = e.touches[0].clientX;
+        const y = e.touches[0].clientY;
+        const width = window.innerWidth;
+        const height = window.innerHeight;
+        
+        if (y < height / 2) { jump(); } // Sentuh paruh atas layar untuk lompat
+        else if (x < width / 2) { moveLeft(); } // Sentuh kiri bawah
+        else { moveRight(); } // Sentuh kanan bawah
+    });
+
+    // --- SISTEM RINTANGAN ---
+    const obstacleGeo = new THREE.BoxGeometry(1.5, 1, 1.5);
+    const obstacleMat = new THREE.MeshLambertMaterial({ color: 0xff4757 });
+
+    function spawnObstacle() {
+        if (isGameOver) return;
+        
+        const obstacle = new THREE.Mesh(obstacleGeo, obstacleMat);
+        // Pilih jalur acak (-2, 0, atau 2)
+        const lane = Math.floor(Math.random() * 3) - 1; 
+        obstacle.position.set(lane * 2, 0.5, -50);
+        obstacle.castShadow = true;
+        
+        scene.add(obstacle);
+        obstacles.push(obstacle);
+        
+        // Atur waktu spawn berikutnya, makin cepat seiring berjalannya waktu
+        let nextSpawn = Math.max(800, 2000 - (score * 10));
+        setTimeout(spawnObstacle, nextSpawn);
+    }
+
+    // Mulai spawn
+    setTimeout(spawnObstacle, 1000);
+
+    // --- FUNGSI UPDATE / GAME LOOP ---
+    function animate() {
+        if (isGameOver) return;
+        requestAnimationFrame(animate);
+
+        // Update Skor
+        score++;
+        if(score % 10 === 0) document.getElementById('score').innerText = Math.floor(score / 10);
+        
+        // Tambah kecepatan perlahan
+        if(gameSpeed < 0.6) gameSpeed += 0.0001;
+
+        // Gerakan Karakter (Pindah Jalur Smooth)
+        player.position.x += (targetX - player.position.x) * 0.1;
+
+        // Fisika Lompatan
+        player.position.y += playerVelocityY;
+        if (isJumping) {
+            playerVelocityY += gravity;
+            if (player.position.y <= 0) {
+                player.position.y = 0;
+                isJumping = false;
+                playerVelocityY = 0;
+            }
+        }
+
+        // Animasi kepala berlari (naik turun sedikit)
+        if (!isJumping) {
+            head.position.y = 1.3 + Math.sin(Date.now() * 0.01) * 0.05;
+        }
+
+        // Update Rintangan & Cek Tabrakan
+        for (let i = obstacles.length - 1; i >= 0; i--) {
+            let obs = obstacles[i];
+            obs.position.z += gameSpeed; // Bergerak ke arah kamera
+
+            // Hapus rintangan jika sudah melewati kamera
+            if (obs.position.z > 10) {
+                scene.remove(obs);
+                obstacles.splice(i, 1);
+                continue;
+            }
+
+            // Hitung Tabrakan (Bounding Box Sederhana)
+            const dx = Math.abs(player.position.x - obs.position.x);
+            const dy = Math.abs(player.position.y - obs.position.y);
+            const dz = Math.abs(player.position.z - obs.position.z);
+
+            if (dx < 1.0 && dy < 1.0 && dz < 1.0) {
+                gameOver();
+            }
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    // --- GAME OVER & RESET ---
+    function gameOver() {
+        isGameOver = true;
+        document.getElementById('game-over').style.display = 'block';
+        document.getElementById('final-score').innerText = Math.floor(score / 10);
+    }
+
+    function resetGame() {
+        isGameOver = false;
+        score = 0;
+        gameSpeed = 0.2;
+        currentLane = 0;
+        targetX = 0;
+        player.position.set(0, 0, 0);
+        document.getElementById('score').innerText = "0";
+        document.getElementById('game-over').style.display = 'none';
+
+        // Bersihkan rintangan
+        obstacles.forEach(obs => scene.remove(obs));
+        obstacles = [];
+
+        spawnObstacle();
+        animate();
+    }
+
+    // Responsive saat ukuran layar berubah
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // Mulai game loop pertama kali
+    animate();
+</script>
+
+</body>
+</html>
